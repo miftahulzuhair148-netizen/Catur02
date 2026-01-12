@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Catur Online – Final</title>
+<style>
+/* ===== GLOBAL ===== */
+body {
+    font-family: sans-serif;
+    text-align: center;
+    margin: 0;
+    background: #121212;
+    color: #fff;
+}
+h2 { margin-top: 20px; }
+input, button {
+    padding: 10px;
+    margin: 5px;
+    border-radius: 6px;
+    border: none;
+    font-size: 16px;
+}
+button { background: #4caf50; color: #000; font-weight: bold; cursor: pointer; }
+#logoutBtn { background: #ff5252; }
+#login, #game { max-width: 400px; margin: auto; margin-top: 30px; }
+#game { display: none; }
+
+/* ===== BOARD ===== */
+#board {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    width: 90vw;
+    max-width: 360px;
+    aspect-ratio: 1/1;
+    margin: auto;
+    border-radius: 10px;
+    overflow: hidden;
+}
+.cell {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 6vw;
+    user-select: none;
+}
+@media(min-width: 600px) { .cell { font-size: 32px; } }
+.light { background: #f0d9b5; }
+.dark { background: #b58863; }
+.selected { outline: 3px solid #ff5252; }
+
+/* ===== STATUS & CHAT ===== */
+#status { margin: 10px; font-weight: bold; }
+#chatBox { width: 90%; max-width: 360px; margin: 10px auto; }
+#messages {
+    height: 120px;
+    overflow: auto;
+    background: #1e1e1e;
+    padding: 6px;
+    border-radius: 6px;
+    text-align: left;
+}
+#chatControls { display: flex; margin-top: 5px; }
+#chatInput { flex: 1; padding: 8px; border-radius: 6px; border: none; margin-right: 5px; }
+</style>
+</head>
+<body>
+
+<h2>Catur Online</h2>
+
+<!-- LOGIN -->
+<div id="login">
+    <input id="nameInput" placeholder="Nama">
+    <input id="email" placeholder="Email">
+    <input id="password" type="password" placeholder="Password">
+    <br>
+    <button id="loginBtn">Masuk / Daftar</button>
+    <div id="loginError" style="color:#ff5252;"></div>
+</div>
+
+<!-- GAME -->
+<div id="game">
+    <div id="profileBox"></div>
+    <div id="status">Menunggu lawan...</div>
+    <div id="board"></div>
+
+    <div id="chatBox">
+        <div id="messages"></div>
+        <div id="chatControls">
+            <input id="chatInput" placeholder="Chat..." />
+            <button id="sendChat">Kirim</button>
+        </div>
+    </div>
+
+    <button id="logoutBtn">Logout</button>
+</div>
+
+<!-- FIREBASE SDK -->
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+
+<script>
+// ===== FIREBASE CONFIG =====
+const firebaseConfig = {
+    apiKey: "AIzaSyDnQwsg1aKKG38RjrPGoh5593eU6nO7Be4",
+    authDomain: "catur2.firebaseapp.com",
+    databaseURL: "https://catur2-default-rtdb.asia-southeast1.firebasedatabase.app",
+    projectId: "catur2",
+    storageBucket: "catur2.appspot.com",
+    messagingSenderId: "59572057774",
+    appId: "1:59572057774:web:1e6426fa435811e8ea5f3f"
+};
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth();
+const db = firebase.database();
+
+// ===== STATE =====
+let uid, name, roomId, myColor, turn='w', selected=null, board=[];
+const loginDiv = document.getElementById('login');
+const gameDiv = document.getElementById('game');
+const boardEl = document.getElementById('board');
+const statusEl = document.getElementById('status');
+const messagesEl = document.getElementById('messages');
+const chatInput = document.getElementById('chatInput');
+
+// ===== LOGIN / DAFTAR =====
+document.getElementById('loginBtn').onclick = async () => {
+    const email = document.getElementById('email').value.trim();
+    const password = document.getElementById('password').value.trim();
+    name = document.getElementById('nameInput').value.trim();
+
+    if(!email || !password || !name) {
+        document.getElementById('loginError').innerText = "Lengkapi semua field";
+        return;
+    }
+
+    try {
+        const res = await auth.signInWithEmailAndPassword(email, password);
+        afterLogin(res.user);
+    } catch {
+        try {
+            const res = await auth.createUserWithEmailAndPassword(email, password);
+            afterLogin(res.user);
+        } catch(e) {
+            document.getElementById('loginError').innerText = e.message;
+        }
+    }
+}
+
+function afterLogin(user){
+    uid = user.uid;
+    db.ref('users/' + uid).set({name});
+    loginDiv.style.display = 'none';
+    gameDiv.style.display = 'block';
+    document.getElementById('profileBox').innerText = 'Login sebagai: ' + name;
+    joinRoom();
+}
+
+// ===== ROOM ONLINE =====
+function joinRoom(){
+    roomId = prompt('Masukkan nama room (bebas):') || 'room1';
+    const roomRef = db.ref('rooms/' + roomId);
+
+    // Buat room kalau belum ada
+    roomRef.once('value', snap=>{
+        if(!snap.exists()){
+            roomRef.set({board:initBoard(), turn:'w', players:{white:uid}, chat:{}});
+            myColor = 'w';
+            statusEl.innerText = 'Menunggu lawan...';
+        } else {
+            const p = snap.val().players || {};
+            if(!p.white){ p.white=uid; roomRef.child('players/white').set(uid); myColor='w'; }
+            else if(!p.black){ p.black=uid; roomRef.child('players/black').set(uid); myColor='b'; }
+            else{ myColor='spectator'; }
+        }
+    });
+
+    // Listener realtime
+    roomRef.on('value', snap=>{
+        const data = snap.val();
+        if(!data) return;
+        board = data.board || initBoard();
+        turn = data.turn || 'w';
+        drawBoard();
+        updateStatus();
+
+        // Chat
+        messagesEl.innerHTML = '';
+        if(data.chat){
+            Object.values(data.chat).forEach(msg=>{
+                messagesEl.innerHTML += `<div>${msg.user}: ${msg.text}</div>`;
+            });
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+        }
+    });
+}
+
+// ===== INIT BOARD =====
+function initBoard(){
+    return [
+        ['r','n','b','q','k','b','n','r'],
+        ['p','p','p','p','p','p','p','p'],
+        ['','','','','','','',''],
+        ['','','','','','','',''],
+        ['','','','','','','',''],
+        ['','','','','','','',''],
+        ['P','P','P','P','P','P','P','P'],
+        ['R','N','B','Q','K','B','N','R']
+    ];
+}
+
+// ===== DRAW BOARD =====
+function drawBoard(){
+    boardEl.innerHTML = '';
+    for(let r=0; r<8; r++){
+        for(let c=0; c<8; c++){
+            const cell = document.createElement('div');
+            cell.className = 'cell ' + ((r+c)%2===0?'light':'dark');
+            if(selected && selected[0]===r && selected[1]===c) cell.classList.add('selected');
+            cell.innerText = board[r][c];
+            cell.onclick = ()=>clickCell(r,c);
+            boardEl.appendChild(cell);
+        }
+    }
+}
+
+// ===== CLICK CELL =====
+function clickCell(r,c){
+    if(myColor==='spectator') return;
+    if(turn !== myColor) return;
+
+    if(selected){
+        movePiece(selected[0], selected[1], r, c);
+        selected = null;
+    } else if(board[r][c] && isMine(board[r][c])){
+        selected = [r,c];
+    }
+    drawBoard();
+}
+
+function isMine(p){
+    return myColor==='w'? p === p.toUpperCase() : p === p.toLowerCase();
+}
+
+// ===== MOVE PIECE =====
+function movePiece(fr,fc,tr,tc){
+    if(board[tr][tc] && isMine(board[tr][tc])) return;
+    const piece = board[fr][fc];
+    board[tr][tc] = piece;
+    board[fr][fc] = '';
+
+    // Update turn
+    turn = turn==='w'?'b':'w';
+    db.ref('rooms/'+roomId).update({board, turn});
+}
+
+// ===== UPDATE STATUS =====
+function updateStatus(){
+    if(myColor==='spectator'){ statusEl.innerText='Mode Penonton'; return; }
+    statusEl.innerText = turn===myColor?'Giliranmu':'Giliran lawan';
+}
+
+// ===== CHAT =====
+document.getElementById('sendChat').onclick = ()=>{
+    const txt = chatInput.value.trim();
+    if(!txt) return;
+    db.ref('rooms/'+roomId+'/chat').push({user:name, text:txt});
+    chatInput.value = '';
+}
+
+// ===== LOGOUT =====
+document.getElementById('logoutBtn').onclick = ()=>{
+    auth.signOut();
+    location.reload();
+}
+</script>
+</body>
+</html>
